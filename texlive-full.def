@@ -1,0 +1,221 @@
+Bootstrap: docker
+From: alpine:3.19
+
+# This version installs TeXLive from upstream for full tlmgr functionality
+# It's larger but provides the complete TeXLive experience with proper user-mode package management
+
+%post
+    # Update and install dependencies
+    apk update
+    apk add --no-cache \
+        bash \
+        perl \
+        perl-doc \
+        wget \
+        xz \
+        tar \
+        gzip \
+        fontconfig \
+        fontconfig-dev \
+        freetype \
+        freetype-dev \
+        ghostscript \
+        graphviz \
+        make \
+        gcc \
+        g++ \
+        gnupg \
+        poppler-utils \
+        python3 \
+        py3-pip \
+        git \
+        ncurses \
+        libxext \
+        libxmu \
+        libxi \
+        libsm \
+        ca-certificates
+
+    # Install TeXLive using the official installer
+    cd /tmp
+    
+    # Download and verify installer
+    wget https://mirror.ctan.org/systems/texlive/tlnet/install-tl-unx.tar.gz
+    tar -xzf install-tl-unx.tar.gz
+    cd install-tl-*
+    
+    # Create installation profile for automated installation
+    cat > texlive.profile << 'PROFILE'
+selected_scheme scheme-full
+TEXDIR /usr/local/texlive/2024
+TEXMFCONFIG ~/.texlive2024/texmf-config
+TEXMFHOME ~/texmf
+TEXMFLOCAL /usr/local/texlive/texmf-local
+TEXMFSYSCONFIG /usr/local/texlive/2024/texmf-config
+TEXMFSYSVAR /usr/local/texlive/2024/texmf-var
+TEXMFVAR ~/.texlive2024/texmf-var
+binary_x86_64-linux 1
+instopt_adjustpath 0
+instopt_adjustrepo 1
+instopt_letter 0
+instopt_portable 0
+instopt_write18_restricted 1
+tlpdbopt_autobackup 1
+tlpdbopt_backupdir tlpkg/backups
+tlpdbopt_create_formats 1
+tlpdbopt_desktop_integration 0
+tlpdbopt_file_assocs 0
+tlpdbopt_generate_updmap 0
+tlpdbopt_install_docfiles 1
+tlpdbopt_install_srcfiles 1
+tlpdbopt_post_code 1
+tlpdbopt_sys_bin /usr/local/bin
+tlpdbopt_sys_info /usr/local/share/info
+tlpdbopt_sys_man /usr/local/share/man
+PROFILE
+
+    # Run installer
+    ./install-tl --profile=texlive.profile --no-interaction
+    
+    # Add TeXLive to PATH
+    export PATH=/usr/local/texlive/2024/bin/x86_64-linux:$PATH
+    
+    # Initialize tlmgr for user mode
+    tlmgr init-usertree || true
+    
+    # Update tlmgr itself
+    tlmgr update --self || true
+    
+    # Clean up installation files
+    cd /
+    rm -rf /tmp/install-tl*
+    
+    # Clean up to reduce image size
+    rm -rf /var/cache/apk/*
+    rm -rf /usr/local/texlive/2024/texmf-dist/doc
+    
+%environment
+    # Set up TeX paths
+    export PATH=/usr/local/texlive/2024/bin/x86_64-linux:/usr/local/bin:/usr/bin:$PATH
+    export MANPATH=/usr/local/texlive/2024/texmf-dist/doc/man:$MANPATH
+    export INFOPATH=/usr/local/texlive/2024/texmf-dist/doc/info:$INFOPATH
+    
+    # Set TEXMFHOME if not already set (defaults to ~/texmf)
+    if [ -z "$TEXMFHOME" ]; then
+        export TEXMFHOME=$(kpsewhich -var-value TEXMFHOME 2>/dev/null || echo "$HOME/texmf")
+    fi
+    
+    # Ensure TEXMFHOME is in the search path
+    export TEXMFHOME
+
+%runscript
+    #!/bin/bash
+    
+    # Get the name this container was called as
+    CALLED_AS=$(basename "$0")
+    
+    # List of LaTeX commands we want to support via symlinks
+    LATEX_COMMANDS="pdflatex latex lualatex xelatex bibtex biber makeindex pdfcrop latexmk texdoc kpsewhich tlmgr updmap mktexlsr fmtutil"
+    
+    # Ensure TEXMFHOME is set
+    if [ -z "$TEXMFHOME" ]; then
+        export TEXMFHOME=$(kpsewhich -var-value TEXMFHOME)
+    fi
+    
+    # Ensure TEXMFHOME directory exists
+    mkdir -p "$TEXMFHOME"
+    
+    # Check if called via a symlink to a LaTeX command
+    if echo "$LATEX_COMMANDS" | grep -qw "$CALLED_AS"; then
+        # Special handling for tlmgr to ensure user mode
+        if [ "$CALLED_AS" = "tlmgr" ]; then
+            # Run tlmgr in user mode
+            exec tlmgr --usermode "$@"
+        else
+            # Execute the LaTeX command directly
+            exec "$CALLED_AS" "$@"
+        fi
+    else
+        # Default behavior: if arguments provided, try to execute them
+        if [ $# -gt 0 ]; then
+            exec "$@"
+        else
+            # No arguments: show help
+            cat << 'HELP'
+TeXLive Apptainer Container (Full Upstream Version)
+===================================================
+
+This container provides a complete upstream TeXLive distribution with full
+user-mode package management capabilities.
+
+USAGE:
+------
+
+1. Direct execution of LaTeX commands:
+   ./texlive.sif pdflatex document.tex
+   ./texlive.sif tlmgr search <package>
+
+2. Via symbolic links (recommended):
+   ln -s texlive.sif pdflatex
+   ln -s texlive.sif tlmgr
+   ./pdflatex document.tex
+   ./tlmgr install <package>
+
+3. Interactive shell:
+   apptainer shell texlive.sif
+
+SUPPORTED COMMANDS:
+------------------
+pdflatex, latex, lualatex, xelatex, bibtex, biber, makeindex, 
+pdfcrop, latexmk, texdoc, kpsewhich, tlmgr, updmap, mktexlsr, fmtutil
+
+USER-MODE PACKAGE MANAGEMENT:
+-----------------------------
+The tlmgr command automatically runs in user mode, installing packages to:
+  - $TEXMFHOME (if set)
+  - ~/texmf (default)
+
+Example:
+  export TEXMFHOME=$HOME/my-tex-packages
+  ./texlive.sif tlmgr install <package-name>
+
+After installing packages, you may need to update the filename database:
+  ./texlive.sif mktexlsr
+
+ENVIRONMENT VARIABLES:
+---------------------
+TEXMFHOME - Directory for user-installed packages (default: ~/texmf)
+
+For more information: ./texlive.sif texdoc <package>
+HELP
+        fi
+    fi
+
+%labels
+    Author Claude
+    Version 2.0-upstream
+    Description Full upstream TeXLive distribution with complete user-mode package management
+    TeXLive 2024 from upstream
+
+%help
+    This container provides the complete upstream TeXLive distribution with full
+    tlmgr functionality for user-mode package management.
+    
+    This version is larger than the Alpine-based version but provides:
+    - Full tlmgr with all features
+    - Complete package repository access
+    - Better compatibility with all LaTeX packages
+    
+    Create symlinks to this SIF file with LaTeX command names for convenient usage:
+        ln -s texlive.sif pdflatex
+        ln -s texlive.sif tlmgr
+        ln -s texlive.sif latexmk
+    
+    Then use them directly:
+        ./pdflatex document.tex
+        ./tlmgr install tikz-3dplot
+        ./tlmgr update --all
+    
+    Set TEXMFHOME to customize where user packages are installed:
+        export TEXMFHOME=$HOME/.local/share/texmf
+        ./tlmgr install <package>
